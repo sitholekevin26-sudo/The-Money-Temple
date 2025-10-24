@@ -9,8 +9,11 @@ import { z } from "zod";
 
 import { sharedPostgresStorage } from "./storage";
 import { inngest, inngestServe } from "./inngest";
-import { exampleWorkflow } from "./workflows/exampleWorkflow";
-import { exampleAgent } from "./agents/exampleAgent";
+import { socialMediaAgent } from "./agents/socialMediaAgent";
+import { marketDataTool } from "./tools/marketDataTool";
+import { socialMediaPostTool } from "./tools/socialMediaPostTool";
+import { socialMediaWorkflow } from "./workflows/socialMediaWorkflow";
+import { registerTelegramTrigger } from "../triggers/telegramTriggers";
 
 class ProductionPinoLogger extends MastraLogger {
   protected logger: pino.Logger;
@@ -56,14 +59,14 @@ class ProductionPinoLogger extends MastraLogger {
 export const mastra = new Mastra({
   storage: sharedPostgresStorage,
   // Register your workflows here
-  workflows: {},
+  workflows: { socialMediaWorkflow },
   // Register your agents here
-  agents: {},
+  agents: { socialMediaAgent },
   mcpServers: {
     allTools: new MCPServer({
       name: "allTools",
       version: "1.0.0",
-      tools: {},
+      tools: { marketDataTool, socialMediaPostTool },
     }),
   },
   bundler: {
@@ -126,6 +129,45 @@ export const mastra = new Mastra({
         // 3. Establishing a publish-subscribe system for real-time monitoring
         //    through the workflow:${workflowId}:${runId} channel
       },
+      // Register Telegram trigger to handle incoming messages
+      ...registerTelegramTrigger({
+        triggerType: "telegram/message",
+        handler: async (mastra: Mastra, triggerInfo) => {
+          const logger = mastra.getLogger();
+          logger?.info("📝 [Trigger] Telegram message received:", { triggerInfo });
+          
+          // Extract message details from the trigger
+          const chatId = triggerInfo.payload?.message?.chat?.id;
+          const messageText = triggerInfo.params.message;
+          const messageId = triggerInfo.payload?.message?.message_id;
+          
+          if (!chatId || !messageText) {
+            logger?.warn("⚠️ [Trigger] Missing chatId or message text");
+            return;
+          }
+          
+          // Create a unique thread ID for conversation memory
+          const threadId = `telegram/${chatId}`;
+          
+          logger?.info("🚀 [Trigger] Starting workflow", { 
+            chatId, 
+            threadId,
+            messageLength: messageText.length 
+          });
+          
+          // Start the workflow
+          const run = await mastra.getWorkflow("socialMediaWorkflow").createRunAsync();
+          await run.start({
+            inputData: {
+              message: messageText,
+              threadId: threadId,
+              chatId: chatId,
+            }
+          });
+          
+          logger?.info("✅ [Trigger] Workflow started successfully");
+        },
+      }),
     ],
   },
   logger:
